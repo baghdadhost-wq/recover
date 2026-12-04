@@ -93,8 +93,11 @@ try {
  New-Service -Name $names[1] -BinaryPathName ('"'+$restartExe+'"') -DisplayName 'College Daily Restart' -StartupType Automatic | Out-Null; $created+=$names[1]
  # No immediate SCM failure recovery; only the two-hour supervisor may attempt recovery.
  # Newly created services have no configured SCM failure actions. No sc.exe recovery action is added.
- Start-Service $names[0]; (Get-Service $names[0]).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
- Start-Service $names[1]; (Get-Service $names[1]).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+ foreach($name in $names) {
+   & sc.exe start $name | Out-Host
+   if($LASTEXITCODE -ne 0){throw "SCM could not start $name (error $LASTEXITCODE)."}
+   (Get-Service $name).WaitForStatus('Running',[TimeSpan]::FromSeconds(30))
+ }
  foreach($job in $jobs.GetEnumerator()){
    $taskName='college-recovery-'+$job.Key
    $action=New-ScheduledTaskAction -Execute (Join-Path $root 'college-worker.exe') -Argument $job.Key
@@ -114,6 +117,12 @@ try {
  foreach($t in $madeTasks){Unregister-ScheduledTask -TaskName $t -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
  Write-Warning 'Installation failed. Attempting rollback of newly created components only.'
  foreach($name in $created) { & sc.exe queryex $name | Out-Host }
+ $since=(Get-Date).AddMinutes(-2)
+ foreach($log in 'System','Application'){
+   Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue |
+     Where-Object {$_.Message -match 'college-recovery|college-restart|College Recovery|College Daily Restart'} |
+     Select-Object -First 5 TimeCreated,Id,ProviderName,Message | Format-List | Out-Host
+ }
  foreach($n in @('college-restart','college-recovery')){ if($created -contains $n){ Stop-Service $n -ErrorAction SilentlyContinue; & sc.exe delete $n | Out-Null } }
  if($madeFw){Remove-NetFirewallRule -Name $fw -ErrorAction SilentlyContinue}
  if($bound){& netsh.exe http delete sslcert "ipport=$ipport" | Out-Null}
