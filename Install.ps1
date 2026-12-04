@@ -113,6 +113,7 @@ try {
 } catch {
  foreach($t in $madeTasks){Unregister-ScheduledTask -TaskName $t -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
  Write-Warning 'Installation failed. Attempting rollback of newly created components only.'
+ foreach($name in $created) { & sc.exe queryex $name | Out-Host }
  foreach($n in @('college-restart','college-recovery')){ if($created -contains $n){ Stop-Service $n -ErrorAction SilentlyContinue; & sc.exe delete $n | Out-Null } }
  if($madeFw){Remove-NetFirewallRule -Name $fw -ErrorAction SilentlyContinue}
  if($bound){& netsh.exe http delete sslcert "ipport=$ipport" | Out-Null}
@@ -121,3 +122,4 @@ try {
  if($madeRoot){Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue}
  throw
 }
+
