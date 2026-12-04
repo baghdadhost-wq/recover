@@ -9,6 +9,7 @@ $installed=$false;$trusted=$null
 try{
  & "$root\Install.ps1" -BindIP 127.0.0.1 -Port 19095 -DisableDailyRestart
  $installed=$true
+ Write-Host 'Installation completed. Testing TLS and authentication.'
  $cfg=Get-ItemProperty $key
  $trusted=Import-Certificate -FilePath "$env:ProgramFiles\college-recovery\recovery-public.cer" -CertStoreLocation Cert:\CurrentUser\Root
  [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
@@ -36,6 +37,7 @@ try{
  $worker="$env:ProgramFiles\college-recovery\college-worker.exe"
  $tasks=@(Get-ScheduledTask -TaskName 'college-recovery-*');if($tasks.Count -ne 8){throw 'Expected 8 independent tasks'}
  foreach($t in $tasks){if($t.Settings.StartWhenAvailable -or $t.Triggers[0].Repetition.Interval -ne 'PT2H'){throw 'Wrong repetition policy'}}
+ Write-Host 'TLS, auth and task checks passed. Testing service repair and cooldown.'
  # Deliberately make log path unusable; repair must still succeed.
  Set-ItemProperty $key LogDir "$env:ProgramFiles\college-recovery\nonexistent\logs"
  foreach($case in @(@{svc='college-recovery';job='recovery'},@{svc='college-restart';job='restart-guard'})){
@@ -45,6 +47,7 @@ try{
    & $worker $case.job;if($LASTEXITCODE -eq 0 -or (Get-Service $case.svc).Status -ne 'Stopped'){throw "Cooldown failed $($case.svc)"}
    Start-Service $case.svc
  }
+ Write-Host 'Stopped-service recovery and cooldown passed. Injecting a crash.'
  # Crash only the verified product service process. Check for absence of SCM retries.
  $target=Get-CimInstance Win32_Service -Filter "Name='college-restart'"
  $process=Get-Process -Id $target.ProcessId
@@ -58,6 +61,7 @@ try{
  & $worker restart-guard
  if($LASTEXITCODE -or (Get-Service college-restart).Status -ne 'Running'){throw 'Crash recovery failed'}
 
+ Write-Host 'Crash recovery passed. Injecting a hang.'
  # Suspend the verified product process to exercise guard recovery from a hang.
  Add-Type -TypeDefinition @"
 using System;
@@ -88,6 +92,7 @@ public static class RecoveryVmFault {
    $process.Dispose()
  }
 
+ Write-Host 'Hang recovery passed. Sampling idle resource usage.'
  $processes=Get-Process college-recovery,college-restart
  $before=@{}
  foreach($process in $processes){$before[$process.Id]=$process.TotalProcessorTime.TotalMilliseconds}
@@ -104,6 +109,7 @@ public static class RecoveryVmFault {
 }finally{
  if($trusted){Remove-Item "Cert:\CurrentUser\Root\$($trusted.Thumbprint)" -ErrorAction SilentlyContinue}
  if($installed){
+   Write-Host 'Uninstalling test installation.'
    & "$root\Uninstall.ps1"
    if((Test-Path $key) -or (Get-Service college-recovery,college-restart -ErrorAction SilentlyContinue) -or
       (Get-ScheduledTask -TaskName 'college-recovery-*' -ErrorAction SilentlyContinue)){
@@ -111,3 +117,4 @@ public static class RecoveryVmFault {
    }
  }
 }
+

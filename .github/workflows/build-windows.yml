@@ -30,6 +30,7 @@ jobs:
         shell: powershell
         run: .\Build.ps1
       - name: Isolated Windows service smoke test (reboot disabled)
+        timeout-minutes: 5
         shell: powershell
         run: .\tests\Windows-Smoke.ps1 -DisposableVM
       - name: Prepare installation package
@@ -40,3 +41,4 @@ jobs:
           name: college-recovery-Windows-x64
           path: dist/college-recovery-Windows-x64.zip
           if-no-files-found: error
+
