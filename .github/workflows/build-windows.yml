@@ -1,0 +1,42 @@
+name: Build and test college-recovery Windows x64
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate PowerShell syntax
+        shell: powershell
+        run: |
+          Get-ChildItem -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors) | Out-Null
+            if ($errors.Count) { throw ("Parse errors in " + $_.Name + ": " + ($errors -join "; ")) }
+          }
+      - name: Check package and dashboard sources
+        shell: powershell
+        run: |
+          python tests/static-check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/dashboard-test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build and test policy
+        shell: powershell
+        run: .\Build.ps1
+      - name: Isolated Windows service smoke test (reboot disabled)
+        shell: powershell
+        run: .\tests\Windows-Smoke.ps1 -DisposableVM
+      - name: Prepare installation package
+        shell: powershell
+        run: .\Package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: college-recovery-Windows-x64
+          path: dist/college-recovery-Windows-x64.zip
+          if-no-files-found: error

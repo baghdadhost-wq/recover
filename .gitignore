@@ -1,0 +1,7 @@
+bin/
+dist/
+*.obj
+*.pdb
+*.cer
+*.pfx
+.env
