@@ -49,11 +49,14 @@ $madeTasks=@()
 $cert=$null; $bound=$false; $madeRoot=$false; $madeKey=$false; $madeFw=$false; $created=@()
 try {
  New-Item -ItemType Directory -Path $root | Out-Null; $madeRoot=$true
- foreach($bin in @('college-recovery.exe','college-restart.exe','college-worker.exe')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('bin\'+$bin)) -Destination $root}
- $logDir=Join-Path $root "logs"; New-Item -ItemType Directory -Path $logDir | Out-Null
- # Only Administrators and SYSTEM can write binaries, configuration or logs.
- & icacls.exe $root /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /T /Q
- if($LASTEXITCODE -ne 0){throw "Directory ACL failed."}
+ # Protect the parent before creating descendants so the files inherit executable ACLs.
+ & icacls.exe $root /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" /Q
+ if($LASTEXITCODE -ne 0){throw 'Directory ACL failed.'}
+ foreach($bin in @('college-recovery.exe','college-restart.exe','college-worker.exe')){
+   Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('bin\'+$bin)) -Destination $root
+ }
+ $logDir=Join-Path $root 'logs'
+ New-Item -ItemType Directory -Path $logDir | Out-Null
  New-Item -Path $key | Out-Null; $madeKey=$true
  # Protect configuration (including token) from non-administrative local accounts.
  $acl=New-Object System.Security.AccessControl.RegistrySecurity
@@ -117,6 +120,10 @@ try {
  foreach($t in $madeTasks){Unregister-ScheduledTask -TaskName $t -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
  Write-Warning 'Installation failed. Attempting rollback of newly created components only.'
  foreach($name in $created) { & sc.exe queryex $name | Out-Host }
+ if($madeRoot) {
+   & icacls.exe $root | Out-Host
+   if(Test-Path -LiteralPath $exe) { & icacls.exe $exe | Out-Host }
+ }
  $since=(Get-Date).AddMinutes(-2)
  foreach($log in 'System','Application'){
    Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=$since} -MaxEvents 50 -ErrorAction SilentlyContinue |
