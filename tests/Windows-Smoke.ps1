@@ -5,35 +5,46 @@ $ErrorActionPreference='Stop'
 if (!$DisposableVM) { throw 'This suite requires an explicitly selected disposable Windows VM.' }
 $root=Split-Path -Parent $PSScriptRoot
 $key='HKLM:\SOFTWARE\college-recovery'
-$installed=$false;$trusted=$null
+$installed=$false
+$pem=Join-Path ([IO.Path]::GetTempPath()) ('recovery-smoke-' + [guid]::NewGuid() + '.pem')
+function Invoke-RecoveryRequest {
+ param([string]$Path='', [string]$Method='GET', [string]$Token)
+ $arguments=@('--silent','--show-error','--noproxy','*','--proto','=https','--max-time','15',
+     '--connect-timeout','5','--cacert',$pem,'--request',$Method,'--write-out','\n%{http_code}')
+ if($Token){$arguments+=@('--header',"Authorization: Bearer $Token")}
+ $lines=@(& curl.exe @arguments ("https://127.0.0.1:19095/"+$Path))
+ if($LASTEXITCODE -ne 0){throw "HTTPS request failed (curl exit $LASTEXITCODE) for /$Path"}
+ if(!$lines.Count){throw 'curl produced no response'}
+ [pscustomobject]@{
+    Status=[int]$lines[-1]
+    Body=($lines | Select-Object -SkipLast 1) -join [Environment]::NewLine
+ }
+}
 try{
  & "$root\Install.ps1" -BindIP 127.0.0.1 -Port 19095 -DisableDailyRestart
  $installed=$true
  Write-Host 'Installation completed. Testing TLS and authentication.'
  $cfg=Get-ItemProperty $key
- $trusted=Import-Certificate -FilePath "$env:ProgramFiles\college-recovery\recovery-public.cer" -CertStoreLocation Cert:\CurrentUser\Root
- [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12
- $url='https://127.0.0.1:19095/'
- $headers=@{Authorization="Bearer $($cfg.Token)"}
- $page=Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 15
- if($page.StatusCode -ne 200 -or $page.Content -notmatch 'College Recovery'){throw 'Dashboard not responding'}
- $h=Invoke-RestMethod -Uri ($url+'health') -Headers $headers -TimeoutSec 15
- if($h.reboot_enabled -ne $false){throw 'Remote reboot not disabled'}
- $denied=$false;try{Invoke-RestMethod -Uri ($url+'health') -TimeoutSec 15|Out-Null}catch{if([int]$_.Exception.Response.StatusCode -eq 403){$denied=$true}else{throw}}
- if(!$denied){throw 'Unauthenticated access accepted'}
+ $certificate=[IO.File]::ReadAllBytes("$env:ProgramFiles\college-recovery\recovery-public.cer")
+ $base64=[Convert]::ToBase64String($certificate,[Base64FormattingOptions]::InsertLineBreaks)
+ @('-----BEGIN CERTIFICATE-----',$base64,'-----END CERTIFICATE-----') |
+    Set-Content -LiteralPath $pem -Encoding ascii
+ $page=Invoke-RecoveryRequest
+ if($page.Status -ne 200 -or $page.Body -notmatch 'College Recovery'){throw 'Dashboard not responding'}
+ $health=Invoke-RecoveryRequest -Path 'health' -Token $cfg.Token
+ $h=$health.Body | ConvertFrom-Json
+ if($health.Status -ne 200 -or $h.reboot_enabled -ne $false){throw 'Health route contract failed'}
  foreach($case in @(
-    @{Path='health'; Method='Get'; Headers=@{Authorization=('Bearer ' + ('0' * 64))}; Status=403},
-    @{Path='health?token=unused'; Method='Get'; Headers=$headers; Status=400},
-    @{Path='restart/ssh'; Method='Post'; Headers=$headers; Status=400},
-    @{Path='repair/Schedule'; Method='Post'; Headers=$headers; Status=404}
+    @{Path='health'; Method='Get'; Token=''; Status=403},
+    @{Path='health'; Method='Get'; Token=('0' * 64); Status=403},
+    @{Path='health?token=unused'; Method='Get'; Token=$cfg.Token; Status=400},
+    @{Path='restart/ssh'; Method='Post'; Token=$cfg.Token; Status=400},
+    @{Path='repair/Schedule'; Method='Post'; Token=$cfg.Token; Status=404},
+    @{Path='reboot'; Method='Post'; Token=$cfg.Token; Status=404}
  )) {
-   $actual=0
-   try { Invoke-RestMethod -Uri ($url+$case.Path) -Method $case.Method -Headers $case.Headers -TimeoutSec 15 | Out-Null }
-   catch { if (!$_.Exception.Response) { throw }; $actual=[int]$_.Exception.Response.StatusCode }
-   if ($actual -ne $case.Status) { throw "Unexpected HTTP status $actual for $($case.Path)" }
+   $response=Invoke-RecoveryRequest -Path $case.Path -Method $case.Method.ToUpperInvariant() -Token $case.Token
+   if ($response.Status -ne $case.Status) { throw "Unexpected HTTP status $($response.Status) for $($case.Path)" }
  }
- $denied=$false;try{Invoke-RestMethod -Method Post -Uri ($url+'reboot') -Headers $headers -TimeoutSec 15|Out-Null}catch{if([int]$_.Exception.Response.StatusCode -eq 404){$denied=$true}else{throw}}
- if(!$denied){throw 'Remote reboot endpoint unexpectedly available'}
  $worker="$env:ProgramFiles\college-recovery\college-worker.exe"
  $tasks=@(Get-ScheduledTask -TaskName 'college-recovery-*');if($tasks.Count -ne 8){throw 'Expected 8 independent tasks'}
  foreach($t in $tasks){if($t.Settings.StartWhenAvailable -or $t.Triggers[0].Repetition.Interval -ne 'PT2H'){throw 'Wrong repetition policy'}}
@@ -80,8 +91,8 @@ public static class RecoveryVmFault {
  $handle=$process.Handle
  if([RecoveryVmFault]::NtSuspendProcess($handle) -ne 0){throw 'Unable to inject suspension'}
  try{
-   $h=Invoke-RestMethod -Uri ($url+'health') -Headers $headers -TimeoutSec 15
-   if($h.reboot_enabled -ne $false){throw 'Dashboard unavailable while restart service is suspended'}
+   $duringHang=Invoke-RecoveryRequest -Path 'health' -Token $cfg.Token
+   if($duringHang.Status -ne 200 -or ($duringHang.Body | ConvertFrom-Json).reboot_enabled -ne $false){throw 'Dashboard unavailable while restart service is suspended'}
    & $worker restart-guard
    $repaired=Get-CimInstance Win32_Service -Filter "Name='college-restart'"
    if($LASTEXITCODE -or $repaired.State -ne 'Running' -or $repaired.ProcessId -eq $process.Id){
@@ -107,7 +118,7 @@ public static class RecoveryVmFault {
  & $worker restart-guard;if((Get-Service college-restart).Status -ne 'Stopped'){throw 'Maintenance ignored'}
  Write-Host 'PASS: Windows service, HTTPS authentication, dashboard, independent guards, cooldown, failed log path, maintenance, 2h schedule. No OS reboot tested.'
 }finally{
- if($trusted){Remove-Item "Cert:\CurrentUser\Root\$($trusted.Thumbprint)" -ErrorAction SilentlyContinue}
+ if(Test-Path -LiteralPath $pem){Remove-Item -LiteralPath $pem -Force}
  if($installed){
    Write-Host 'Uninstalling test installation.'
    & "$root\Uninstall.ps1"
