@@ -94,11 +94,17 @@ public static class RecoveryVmFault {
  try{
    $duringHang=Invoke-RecoveryRequest -Path 'health' -Token $cfg.Token
    if($duringHang.Status -ne 200 -or ($duringHang.Body | ConvertFrom-Json).reboot_enabled -ne $false){throw 'Dashboard unavailable while restart service is suspended'}
-   & $worker restart-guard
-   $repaired=Get-CimInstance Win32_Service -Filter "Name='college-restart'"
-   if($LASTEXITCODE -or $repaired.State -ne 'Running' -or $repaired.ProcessId -eq $process.Id){
-      throw 'Hang recovery did not produce a healthy replacement process'
-   }
+   $guard=Start-Process -FilePath $worker -ArgumentList 'restart-guard' -NoNewWindow -PassThru
+   try{
+     if(!$guard.WaitForExit(150000)){
+       Stop-Process -InputObject $guard -Force -ErrorAction SilentlyContinue
+       throw 'Hang recovery exceeded the 150-second test budget.'
+     }
+     $repaired=Get-CimInstance Win32_Service -Filter "Name='college-restart'"
+     if($guard.ExitCode -ne 0 -or $repaired.State -ne 'Running' -or $repaired.ProcessId -eq $process.Id){
+        throw 'Hang recovery did not produce a healthy replacement process'
+     }
+   }finally{ $guard.Dispose() }
  }finally{
    if(!$process.HasExited){[void][RecoveryVmFault]::NtResumeProcess($handle)}
    $process.Dispose()

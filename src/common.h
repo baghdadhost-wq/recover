@@ -97,13 +97,16 @@ inline bool serviceRepair(const wchar_t* name, bool restart) {
         if (serviceStatus(service, status)) {
             bool stopped = status.dwCurrentState == SERVICE_STOPPED;
             if (status.dwCurrentState == SERVICE_RUNNING && restart) {
-                SERVICE_STATUS response{};
-                stopped = ControlService(service, SERVICE_CONTROL_STOP, &response) &&
-                    waitState(service, SERVICE_STOPPED);
-                if (!stopped) {
-                    SERVICE_STATUS_PROCESS latest{};
-                    stopped = serviceStatus(service, latest) && latest.dwCurrentState == SERVICE_STOPPED;
-                    if (!stopped) stopped = stopHungProduct(service, name, status.dwProcessId);
+                const bool product = _wcsicmp(name, mainName) == 0 ||
+                    _wcsicmp(name, restartName) == 0;
+                // The product guard already timed out its heartbeat. A stop
+                // control to a suspended service can block beyond the task limit.
+                if (product) {
+                    stopped = stopHungProduct(service, name, status.dwProcessId);
+                } else {
+                    SERVICE_STATUS response{};
+                    stopped = ControlService(service, SERVICE_CONTROL_STOP, &response) &&
+                        waitState(service, SERVICE_STOPPED);
                 }
             }
             if (stopped && !maintenance()) {
@@ -156,3 +159,4 @@ inline void log(const wchar_t* component,const wchar_t* message){std::wstring di
 inline void dispatchLog(const wchar_t* action){wchar_t path[32768]{};DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return;std::wstring exe(path,n);auto pos=exe.find_last_of(L"\\");if(pos==std::wstring::npos)return;exe.resize(pos+1);exe+=L"college-worker.exe";std::wstring cmd=L"\""+exe+L"\" "+action;STARTUPINFOW si{};si.cb=sizeof si;PROCESS_INFORMATION pi{};if(CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)){CloseHandle(pi.hThread);CloseHandle(pi.hProcess);}}
 
 }
+
