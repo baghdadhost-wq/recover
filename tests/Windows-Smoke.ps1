@@ -11,6 +11,7 @@ function Invoke-RecoveryRequest {
  param([string]$Path='', [string]$Method='GET', [string]$Token)
  $arguments=@('--silent','--show-error','--noproxy','*','--proto','=https','--max-time','15',
      '--connect-timeout','5','--cacert',$pem,'--request',$Method,'--write-out','\n%{http_code}')
+ if($Method -eq 'POST'){$arguments+=@('--header','Content-Length: 0')}
  if($Token){$arguments+=@('--header',"Authorization: Bearer $Token")}
  $lines=@(& curl.exe @arguments ("https://127.0.0.1:19095/"+$Path))
  if($LASTEXITCODE -ne 0){throw "HTTPS request failed (curl exit $LASTEXITCODE) for /$Path"}
